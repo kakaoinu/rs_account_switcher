@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>RED STONE アカウント切替</title>
+<style>
+  :root {
+    --bg: #1e1f22; --panel: #2b2d31; --text: #e6e6e6; --muted: #9a9ca3;
+    --accent: #c0392b; --ok: #2e9d5b; --warn: #d4a017; --border: #3a3c42;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; width: 360px; background: var(--bg); color: var(--text);
+    font: 13px/1.5 "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
+  }
+  header { padding: 10px 12px; background: var(--accent); font-weight: 600; }
+  section { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .row { display: flex; gap: 6px; align-items: center; }
+  input[type=text] {
+    flex: 1; min-width: 0; padding: 5px 7px; border-radius: 4px;
+    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  }
+  button {
+    padding: 5px 10px; border: 0; border-radius: 4px; cursor: pointer;
+    background: #4a4d55; color: var(--text); white-space: nowrap;
+  }
+  button:hover { filter: brightness(1.15); }
+  button.primary { background: var(--accent); }
+  button.ok { background: var(--ok); }
+  button:disabled { opacity: .4; cursor: default; }
+  #status { min-height: 1.5em; color: var(--muted); }
+  #status.err { color: #ff7b7b; }
+  #status.good { color: #7bd88f; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li {
+    display: flex; gap: 8px; align-items: center; padding: 7px 8px;
+    margin-bottom: 6px; border-radius: 5px; background: var(--panel);
+    border-left: 4px solid transparent;
+  }
+  li.current { border-left-color: var(--ok); }
+  li .info { flex: 1; min-width: 0; }
+  li .label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li .exp { font-size: 11px; color: var(--muted); }
+  li .exp.expired { color: #ff7b7b; }
+  li .exp.soon { color: var(--warn); }
+  li .today { font-size: 11px; color: var(--muted); }
+  li .today .y { color: #7bd88f; }
+  li .today .n { color: #ff7b7b; }
+  .btns { display: flex; flex-direction: column; gap: 4px; }
+  .btns .pair { display: flex; gap: 4px; }
+  button.claim { background: #2f5fa8; }
+  #run { display: none; }
+  #run.active { display: block; }
+  #progress { font-weight: 600; margin-bottom: 4px; }
+  #logs {
+    max-height: 140px; overflow-y: auto; font-size: 11px; color: var(--muted);
+    background: var(--panel); border-radius: 4px; padding: 6px; white-space: pre-wrap;
+  }
+  .toggle { display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; }
+  .toggle input { margin: 0; cursor: pointer; }
+  .empty { color: var(--muted); text-align: center; padding: 8px 0; }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+</style>
+</head>
+<body>
+  <header>RED STONE アカウント切替</header>
+
+  <section>
+    <div id="status">確認中...</div>
+  </section>
+
+  <section>
+    <div class="row">
+      <input type="text" id="label" placeholder="表示名（空欄ならID等を自動設定）">
+      <button id="save" class="primary">現在のログインを保存</button>
+    </div>
+    <div class="hint">サイトでログインした後に押すと、そのログイン状態を保存します。</div>
+  </section>
+
+  <section>
+    <div class="row">
+      <button id="claimAll" class="claim">全アカウントでログイン報酬を受け取る</button>
+      <button id="stop" disabled>中止</button>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="roulette"> ルーレットも受け取る
+    </label>
+    <div class="hint">本日すでに受け取り済みのアカウント・項目はスキップします。</div>
+  </section>
+
+  <section id="run">
+    <div id="progress"></div>
+    <div id="logs"></div>
+  </section>
+
+  <section>
+    <ul id="list"></ul>
+  </section>
+
+  <section class="row">
+    <button id="logout">ログアウト状態にする</button>
+    <button id="open">公式サイトを開く</button>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>
