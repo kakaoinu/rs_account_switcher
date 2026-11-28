@@ -20,20 +20,82 @@ RED STONE 公式サイト（[www.redstoneonline.jp](https://www.redstoneonline.j
 - **アカウントごとの受け取り**：一覧の「受取」ボタンで、1アカウント分だけ受け取ることもできます。
 - **元のアカウントに戻す**：一括受け取りが終わると、開始前にログインしていたアカウントに戻ります。
 
+## 前提条件
+
+| 項目 | 必要なもの | 使う機能 |
+| --- | --- | --- |
+| ブラウザ | Chromium ベースのブラウザ（Google Chrome / Microsoft Edge / Brave） | すべて |
+| OS | Windows 10 / 11 | 自動ログイン（パスワードの暗号化に Windows DPAPI を使うため） |
+| Python | Python 3.8 以上（[python.org](https://www.python.org/downloads/windows/) 版を推奨） | 自動ログイン（パスワード暗号化の補助プログラム） |
+
+アカウントの保存・切替やログイン報酬の受け取りだけを使う場合は、Python は不要です。手順 1〜2 だけで使えます。
+期限切れ時の自動ログイン（ID / パスワード）を使う場合は、手順 3〜4 も行ってください。
+
 ## インストール
+
+### 1. ダウンロード
+
+このリポジトリをクローンするか、GitHub の「Code」→「Download ZIP」でダウンロードして展開します。
+
+```sh
+git clone https://github.com/kakaoinu/rs_account_switcher.git
+```
+
+展開したフォルダは、拡張機能の読み込み元になります。インストール後は移動・削除しないでください。
+
+### 2. 拡張機能を読み込む
 
 Chrome ウェブストアには公開していないため、パッケージ化されていない拡張機能として読み込みます。
 
-1. このリポジトリをクローンするか、ZIP でダウンロードして展開します。
-   ```sh
-   git clone https://github.com/kakaoinu/rs_account_switcher.git
-   ```
-2. Chrome で `chrome://extensions` を開きます。
-3. 右上の「デベロッパー モード」をオンにします。
-4. 「パッケージ化されていない拡張機能を読み込む」を押し、このフォルダ（`manifest.json` があるフォルダ）を選びます。
-5. ツールバーの拡張機能アイコンから「RED STONE アカウント切替」をピン留めしておくと便利です。
+1. ブラウザで拡張機能の管理画面を開きます。
+   - Chrome：`chrome://extensions`
+   - Edge：`edge://extensions`
+   - Brave：`brave://extensions`
+2. 「デベロッパー モード」をオンにします。
+3. 「パッケージ化されていない拡張機能を読み込む」を押し、このフォルダ（`manifest.json` があるフォルダ）を選びます。
+4. ツールバーの拡張機能アイコンから「RED STONE アカウント切替」をピン留めしておくと便利です。
 
-Microsoft Edge など、Chromium ベースのブラウザでも同じ手順で使えます（Edge では `edge://extensions`）。
+### 3. Python をインストールする（自動ログインを使う場合）
+
+すでに入っているかは、コマンドプロンプトか PowerShell で次のコマンドを実行して確かめられます。`Python 3.x.x` と表示されれば、この手順は不要です。
+
+```bat
+py --version
+```
+
+入っていない場合は、次のどちらかでインストールします。
+
+- **公式インストーラー**：[python.org](https://www.python.org/downloads/windows/) から Windows 用のインストーラーをダウンロードして実行します。最初の画面で「Add python.exe to PATH」にチェックを入れてから「Install Now」を押してください。
+- **winget**：PowerShell で次のコマンドを実行します。
+  ```powershell
+  winget install -e --id Python.Python.3.12
+  ```
+
+> [!NOTE]
+> Microsoft Store 版の Python は、ブラウザから起動できない場合があるため推奨しません。
+
+インストール後は、コマンドプロンプトを開き直して `py --version` で確認してください。
+
+### 4. パスワード暗号化の補助プログラムを登録する（自動ログインを使う場合）
+
+1. 手順 2 で拡張機能を読み込んだ状態にしておきます（拡張機能IDを自動で探すため）。
+2. フォルダ内の `native_host\install.bat` をダブルクリックします。
+   拡張機能IDを自動で探し、Chrome / Edge / Brave に登録します。管理者権限は不要です。
+3. 「完了しました」と表示されたら、拡張機能の管理画面で「RED STONE アカウント切替」の再読み込み（↻）を押します。
+4. ポップアップを開き、「パスワードは Windows DPAPI で暗号化して保存しています。」と緑色で表示されれば完了です。
+
+拡張機能IDが見つからないときは、管理画面に表示される32文字のIDを指定して実行します。
+
+```bat
+native_host\install.bat --id <拡張機能ID>
+```
+
+次の場合は、もう一度 `install.bat` を実行してください。
+
+- フォルダを移動したとき
+- Python をアップデート・再インストールしたとき（登録時の Python のパスを使って起動するため）
+
+登録を解除するときは `native_host\install.bat --uninstall` を実行します。
 
 ## 使い方
 
@@ -62,16 +124,7 @@ Microsoft Edge など、Chromium ベースのブラウザでも同じ手順で�
 
 ### ログイン期限を自動で更新する
 
-最初に1回だけ、パスワードを暗号化する補助プログラムを登録します（Windows、Python 3 が必要）。
-
-1. 拡張機能をブラウザに読み込んでおきます。
-2. `native_host\install.bat` をダブルクリックします。拡張機能IDは自動で探し、Chrome / Edge / Brave に登録します。見つからない場合は `install.bat --id <拡張機能ID>` で指定してください。
-3. ポップアップに「パスワードは Windows DPAPI で暗号化して保存しています。」と表示されれば完了です。
-
-登録を解除するときは `install.bat --uninstall` を実行します。
-フォルダを移動した場合は、もう一度 `install.bat` を実行してください。
-
-続いて、アカウントごとに設定します。
+先に、[インストール](#インストール)の手順 3〜4（Python と補助プログラムの登録）を済ませておいてください。補助プログラムが登録されていないと、パスワードを保存できません。
 
 1. 一覧のアカウントの「ID/PW」を押し、ログインID とパスワードを入力して「保存」を押します。
 2. 「期限が近づいたら自動で更新する」がオンになっていることを確認します（初期設定はオン）。
