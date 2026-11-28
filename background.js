@@ -11,6 +11,9 @@
 //   ログイン画面の入力は chrome.debugger で実際の入力として送る
 //   （JS の click() では受け付けられない場合があるため）。
 //
+// どちらの処理も、作業中のタブに chrome.debugger をつないで「表示中」として扱わせ、
+// 裏のタブでも描画が止まらないようにしている（keepTabActive）。
+//
 // 進捗は chrome.storage.local の runState、当日の結果は rewardLog に保存する。
 
 const ORIGIN = "https://www.redstoneonline.jp";
@@ -283,9 +286,54 @@ async function waitTabComplete(tabId, timeout = 20000) {
   return chrome.tabs.get(tabId);
 }
 
+// ------------------------------------------------------------
+// 裏のタブでも処理できるようにする
+//
+// Chrome は裏のタブ（別タブを表示中・ウィンドウが隠れている等）の描画を止める。
+// サイトの画像やボタンは画面に映ったときに読み込まれる作りのため、
+// そのままだとボタンが出てこず受け取りに失敗する。
+// chrome.debugger をつないでフォーカスのエミュレーションを有効にすると、
+// タブは表示中として扱われ、裏でも描画が続く。
+// ------------------------------------------------------------
+
+const activeTabs = new Set();
+
+chrome.debugger.onDetach.addListener((source) => {
+  if (source.tabId !== undefined) activeTabs.delete(source.tabId);
+});
+
+// 戻り値: 有効にできたら true（開発者ツールを開いているタブなどでは false）
+async function keepTabActive(tabId) {
+  if (!activeTabs.has(tabId)) {
+    try {
+      await chrome.debugger.attach({ tabId }, "1.3");
+    } catch (e) {
+      if (!/already attached/i.test(String(e.message || e))) return false;
+    }
+    activeTabs.add(tabId);
+  }
+  try {
+    await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    await cdp(tabId, "Page.setWebLifecycleState", { state: "active" }).catch(() => {});
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function releaseAllTabs() {
+  for (const tabId of [...activeTabs]) {
+    activeTabs.delete(tabId);
+    try { await chrome.debugger.detach({ tabId }); } catch (e) {}
+  }
+}
+
 async function navigate(tabId, url) {
   await chrome.tabs.update(tabId, { url });
-  return waitTabComplete(tabId);
+  const tab = await waitTabComplete(tabId);
+  // ページが切り替わっても表示中の扱いが続くよう、かけ直す
+  if (activeTabs.has(tabId)) await keepTabActive(tabId);
+  return tab;
 }
 
 async function writeSession(tabId, session) {
@@ -603,6 +651,7 @@ async function goToTop(tabId) {
         await waitTabComplete(created.id);
         const newUrl = (await chrome.tabs.get(created.id)).url;
         if (newUrl === TOP_URL) {
+          if (activeTabs.has(tabId)) await keepTabActive(created.id);
           const wasActive = (await chrome.tabs.get(tabId)).active;
           try { await chrome.tabs.remove(tabId); } catch (e) {}
           if (wasActive) await chrome.tabs.update(created.id, { active: true });
@@ -648,17 +697,11 @@ async function loginOnce(tabId, cred) {
   await navigate(tabId, SIGNIN_URL);
   await sleep(LOGIN_PAGE_WAIT);
 
-  let attached = false;
+  // 入力の送信に chrome.debugger を使う（処理の最後に releaseAllTabs で切り離す）
+  if (!(await keepTabActive(tabId))) {
+    return { ok: false, fatal: true, note: "入力の準備に失敗しました（このタブの開発者ツールを閉じてください）" };
+  }
   try {
-    try {
-      await chrome.debugger.attach({ tabId }, "1.3");
-      attached = true;
-    } catch (e) {
-      return { ok: false, fatal: true, note: "入力の準備に失敗しました（このタブの開発者ツールを閉じてください）" };
-    }
-    // バックグラウンドのタブでも入力を受け付けるようにする
-    await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
-
     const idPos = await exec(tabId, pageLoginTarget, ["id", 15000]);
     if (!idPos) return { ok: false, note: "ID入力欄が見つかりません" };
     await cdpClick(tabId, idPos.x, idPos.y);
@@ -687,10 +730,6 @@ async function loginOnce(tabId, cred) {
     await cdpClick(tabId, btn.x, btn.y);
   } catch (e) {
     return { ok: false, note: String(e.message || e) };
-  } finally {
-    if (attached) {
-      try { await chrome.debugger.detach({ tabId }); } catch (e) {}
-    }
   }
 
   // ログイン画面から移動し、トークンが入るまで待つ
@@ -897,6 +936,9 @@ async function run(tabId, keys, { skipDone }) {
   const original = await readSession(tabId).catch(() => null);
 
   try {
+    if (!(await keepTabActive(tabId))) {
+      await log("注意: 裏で処理するための準備に失敗しました。このタブを表示したままにしてください（開発者ツールを開いている場合は閉じてください）");
+    }
     const all = await loadAccounts();
     const settings = await loadSettings();
     let targets = all.filter((a) => keys.includes(a.key));
@@ -944,6 +986,7 @@ async function run(tabId, keys, { skipDone }) {
       await writeSession(tabId, original && original.token ? original : null);
       await navigate(tabId, TOP_URL);
     } catch (e) {}
+    await releaseAllTabs();
     busy = false;
     await setRunState({ running: false, current: "", progress: "", finishedAt: Date.now() });
     await log("完了しました");
@@ -998,6 +1041,9 @@ async function refreshTokens({ manual }) {
     const tab = await chrome.tabs.create({ url: TOP_URL, active: false });
     tabId = tab.id;
     await waitTabComplete(tabId);
+    if (!(await keepTabActive(tabId))) {
+      await log("注意: 裏で処理するための準備に失敗しました");
+    }
     original = await readSession(tabId).catch(() => null);
 
     for (let i = 0; i < plan.length; i++) {
@@ -1054,6 +1100,7 @@ async function refreshTokens({ manual }) {
       try { await writeSession(tabId, original && original.token ? original : null); } catch (e) {}
       try { await chrome.tabs.remove(tabId); } catch (e) {}
     }
+    await releaseAllTabs();
     busy = false;
     await setRunState({ running: false, current: "", progress: "", finishedAt: Date.now() });
     await log("完了しました");

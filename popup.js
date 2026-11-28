@@ -13,6 +13,13 @@ const SESSION_KEYS = ["ace_mypage"];
 
 const $ = (s) => document.querySelector(s);
 
+// 画面の状態（refresh で更新）
+// editingKey: ID/PW の入力欄を開いているアカウント
+const view = {
+  currentKey: null, onSite: false, running: false, editingKey: null, hostReady: false,
+  settings: { rouletteEnabled: false, autoRefresh: true },
+};
+
 // ------------------------------------------------------------
 // JWT
 // ------------------------------------------------------------
@@ -187,13 +194,6 @@ function todayLine(result) {
   if (result.note) div.title = result.note;
   return div;
 }
-
-// 画面の状態（refresh で更新）
-// editingKey: ID/PW の入力欄を開いているアカウント
-const view = {
-  currentKey: null, onSite: false, running: false, editingKey: null,
-  settings: { rouletteEnabled: false, autoRefresh: true },
-};
 
 async function loadSettings() {
   const { settings } = await chrome.storage.local.get("settings");
