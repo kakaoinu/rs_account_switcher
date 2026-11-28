@@ -189,24 +189,132 @@ function todayLine(result) {
 }
 
 // 画面の状態（refresh で更新）
-const view = { currentKey: null, onSite: false, running: false, settings: { rouletteEnabled: false } };
+// editingKey: ID/PW の入力欄を開いているアカウント
+const view = {
+  currentKey: null, onSite: false, running: false, editingKey: null,
+  settings: { rouletteEnabled: false, autoRefresh: true },
+};
 
 async function loadSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  view.settings = { rouletteEnabled: false, ...(settings || {}) };
+  view.settings = { rouletteEnabled: false, autoRefresh: true, ...(settings || {}) };
   $("#roulette").checked = view.settings.rouletteEnabled;
+  $("#autoRefresh").checked = view.settings.autoRefresh;
   return view.settings;
 }
 
-async function setRouletteEnabled(enabled) {
-  view.settings = { ...view.settings, rouletteEnabled: enabled };
+async function setSetting(name, value) {
+  view.settings = { ...view.settings, [name]: value };
   await chrome.storage.local.set({ settings: view.settings });
+}
+
+// 自動ログイン用の ID / パスワード（アカウントの key ごと）
+async function loadCredentials() {
+  const { credentials } = await chrome.storage.local.get("credentials");
+  return credentials && typeof credentials === "object" ? credentials : {};
+}
+
+async function deleteCredential(key) {
+  const credentials = await loadCredentials();
+  delete credentials[key];
+  await chrome.storage.local.set({ credentials });
+}
+
+// パスワードの保護状態（補助プログラムの有無）を表示する
+// 補助プログラムが使えれば、平文で残っているパスワードもここで暗号化される
+async function renderCredProtect() {
+  const el = $("#credProtect");
+  const res = await sendCmd({ cmd: "credStatus" });
+  view.hostReady = !!(res && res.ok && res.host);
+  if (view.hostReady) {
+    el.textContent = "パスワードは Windows DPAPI で暗号化して保存しています。";
+    el.className = "hint good";
+  } else if (res && res.ok) {
+    el.textContent =
+      "パスワード暗号化の補助プログラムが未登録です。native_host\\install.bat を実行してください" +
+      (res.plain ? `（平文で保存されたパスワードが ${res.plain} 件あります。登録すると自動で暗号化します）。` : "。");
+    el.className = "hint err";
+  } else {
+    el.textContent = (res && res.error) || "";
+    el.className = "hint err";
+  }
 }
 
 async function renderList() {
   const accounts = await loadAccounts();
   const rewardLog = await loadRewardLog();
-  render(accounts, view.currentKey, view.onSite, rewardLog, view.running);
+  const credentials = await loadCredentials();
+  // 再描画で入力途中の内容が消えないようにする
+  const form = document.querySelector(".credForm");
+  const draft = form ? { id: form.querySelector(".cid").value, pw: form.querySelector(".cpw").value } : null;
+  render(accounts, view.currentKey, view.onSite, rewardLog, view.running, credentials);
+  const next = document.querySelector(".credForm");
+  if (draft && next) {
+    next.querySelector(".cid").value = draft.id;
+    next.querySelector(".cpw").value = draft.pw;
+  }
+}
+
+function credForm(acc, cred) {
+  const form = document.createElement("div");
+  form.className = "credForm";
+
+  const id = document.createElement("input");
+  id.type = "text";
+  id.className = "cid";
+  id.placeholder = "ログインID";
+  id.autocomplete = "off";
+  id.value = (cred && cred.id) || "";
+
+  const pw = document.createElement("input");
+  pw.type = "password";
+  pw.className = "cpw";
+  pw.autocomplete = "new-password";
+  pw.placeholder = cred ? "パスワード（変更する場合のみ入力）" : "パスワード";
+
+  const save = document.createElement("button");
+  save.className = "ok";
+  save.textContent = "保存";
+  save.addEventListener("click", async () => {
+    const newId = id.value.trim();
+    if (!newId || (!pw.value && !cred)) {
+      setStatus("ID とパスワードを入力してください。", "err");
+      return;
+    }
+    // 暗号化はバックグラウンド（補助プログラム）で行う。平文では保存しない
+    const res = await sendCmd({ cmd: "saveCredential", key: acc.key, id: newId, password: pw.value });
+    pw.value = "";
+    if (!res || !res.ok) {
+      setStatus(`保存できませんでした: ${(res && res.error) || "不明なエラー"}`, "err");
+      return;
+    }
+    view.editingKey = null;
+    await renderList();
+    setStatus(`自動ログインを設定しました: ${acc.label}`, "good");
+  });
+
+  const clear = document.createElement("button");
+  clear.textContent = "設定を消去";
+  clear.disabled = !cred;
+  clear.addEventListener("click", async () => {
+    await deleteCredential(acc.key);
+    view.editingKey = null;
+    await renderList();
+    setStatus(`自動ログインの設定を消去しました: ${acc.label}`);
+  });
+
+  const close = document.createElement("button");
+  close.textContent = "閉じる";
+  close.addEventListener("click", () => {
+    view.editingKey = null;
+    renderList().catch(() => {});
+  });
+
+  const row = document.createElement("div");
+  row.className = "row";
+  row.append(clear, close, save);
+  form.append(id, pw, row);
+  return form;
 }
 
 function renderRun(runState) {
@@ -214,9 +322,10 @@ function renderRun(runState) {
   const box = $("#run");
   const hasLogs = runState.logs && runState.logs.length;
   box.classList.toggle("active", view.running || !!hasLogs);
+  const what = runState.mode === "refresh" ? "ログイン期限を更新中" : "受け取り中";
   $("#progress").textContent = view.running
-    ? `受け取り中 ${runState.progress || ""} ${runState.current || ""}`
-    : "受け取り処理は停止中";
+    ? `${what} ${runState.progress || ""} ${runState.current || ""}`
+    : "処理は停止中";
   const logs = $("#logs");
   logs.textContent = (runState.logs || []).join("\n");
   logs.scrollTop = logs.scrollHeight;
@@ -226,9 +335,10 @@ function renderRun(runState) {
   $("#claimAll").disabled = view.running || !view.onSite;
   $("#save").disabled = view.running || !view.onSite;
   $("#logout").disabled = view.running || !view.onSite;
+  $("#refreshNow").disabled = view.running;
 }
 
-function render(accounts, currentKey, onSite, rewardLog = { results: {} }, running = false) {
+function render(accounts, currentKey, onSite, rewardLog = { results: {} }, running = false, credentials = {}) {
   const ul = $("#list");
   ul.textContent = "";
 
@@ -253,7 +363,13 @@ function render(accounts, currentKey, onSite, rewardLog = { results: {} }, runni
     const e = formatExp(acc.exp);
     exp.className = "exp " + e.cls;
     exp.textContent = e.text;
-    info.append(label, exp, todayLine(rewardLog.results[acc.key]));
+    const cred = credentials[acc.key];
+    const credLine = document.createElement("div");
+    credLine.className = "cred" + (cred ? " set" : "");
+    credLine.textContent = cred
+      ? `自動ログイン: 設定済み（${cred.id}）${cred.password ? " ※パスワード未暗号化" : ""}`
+      : "自動ログイン: 未設定";
+    info.append(label, exp, credLine, todayLine(rewardLog.results[acc.key]));
 
     const sw = document.createElement("button");
     sw.className = "ok";
@@ -272,14 +388,26 @@ function render(accounts, currentKey, onSite, rewardLog = { results: {} }, runni
     del.disabled = running;
     del.addEventListener("click", () => removeAccount(i));
 
+    const edit = document.createElement("button");
+    edit.textContent = "ID/PW";
+    edit.title = "期限切れのときに自動で再ログインするための ID とパスワード";
+    edit.addEventListener("click", () => {
+      view.editingKey = view.editingKey === acc.key ? null : acc.key;
+      renderList().catch(() => {});
+    });
+
     const btns = document.createElement("div");
     btns.className = "btns";
     const pair = document.createElement("div");
     pair.className = "pair";
     pair.append(sw, claim);
-    btns.append(pair, del);
+    const pair2 = document.createElement("div");
+    pair2.className = "pair";
+    pair2.append(edit, del);
+    btns.append(pair, pair2);
 
     li.append(info, btns);
+    if (view.editingKey === acc.key) li.append(credForm(acc, cred));
     ul.appendChild(li);
   });
 }
@@ -328,6 +456,18 @@ async function refresh() {
 // ログイン報酬の受け取り（処理は background.js で実行）
 // ------------------------------------------------------------
 
+// バックグラウンドへの命令。応答が無い・接続できない場合も理由を返す
+async function sendCmd(msg) {
+  const hint = "chrome://extensions でこの拡張機能の再読み込み（↻）をしてください。";
+  try {
+    const res = await chrome.runtime.sendMessage(msg);
+    if (res === undefined) return { ok: false, error: `バックグラウンド処理が応答しません。${hint}` };
+    return res;
+  } catch (e) {
+    return { ok: false, error: `バックグラウンド処理に接続できません（${e.message || e}）。${hint}` };
+  }
+}
+
 async function startClaim(keys, skipDone) {
   const tab = await getSiteTab();
   if (!tab) return;
@@ -335,7 +475,7 @@ async function startClaim(keys, skipDone) {
     setStatus("保存されたアカウントがありません。", "err");
     return;
   }
-  const res = await chrome.runtime.sendMessage({ cmd: "claim", tabId: tab.id, keys, skipDone });
+  const res = await sendCmd({ cmd: "claim", tabId: tab.id, keys, skipDone });
   if (!res || !res.ok) {
     setStatus((res && res.error) || "開始できませんでした", "err");
     return;
@@ -359,7 +499,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
       return;
     }
   }
-  if (changes.rewardLog || changes.accounts || changes.runState) {
+  if (changes.rewardLog || changes.accounts || changes.runState || changes.credentials) {
     renderList().catch(() => {});
   }
 });
@@ -432,6 +572,7 @@ async function removeAccount(index) {
   if (!confirm(`「${target.label}」の保存を削除しますか？`)) return;
   accounts.splice(index, 1);
   await saveAccounts(accounts);
+  await deleteCredential(target.key);
   await refresh();
 }
 
@@ -449,7 +590,16 @@ $("#open").addEventListener("click", () => chrome.tabs.create({ url: ORIGIN + "/
 $("#claimAll").addEventListener("click", () => claimAll().catch((e) => setStatus(String(e), "err")));
 $("#stop").addEventListener("click", () => chrome.runtime.sendMessage({ cmd: "stop" }));
 $("#roulette").addEventListener("change", (e) =>
-  setRouletteEnabled(e.target.checked).then(renderList).catch((err) => setStatus(String(err), "err"))
+  setSetting("rouletteEnabled", e.target.checked).then(renderList).catch((err) => setStatus(String(err), "err"))
 );
+$("#autoRefresh").addEventListener("change", (e) =>
+  setSetting("autoRefresh", e.target.checked).catch((err) => setStatus(String(err), "err"))
+);
+$("#refreshNow").addEventListener("click", async () => {
+  const res = await sendCmd({ cmd: "refresh" });
+  if (!res || !res.ok) setStatus((res && res.error) || "開始できませんでした", "err");
+  else setStatus("ログイン期限を更新しています（別のタブで処理します）。");
+});
 
 refresh().catch((e) => setStatus(String(e), "err"));
+renderCredProtect().catch(() => {});

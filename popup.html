@@ -58,8 +58,20 @@
   }
   .toggle { display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; }
   .toggle input { margin: 0; cursor: pointer; }
+  .toggle.grow { flex: 1; margin-top: 0; }
+  li { flex-wrap: wrap; }
+  li .cred { font-size: 11px; color: var(--muted); }
+  li .cred.set { color: #7bd88f; }
+  .credForm { width: 100%; display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
+  .credForm input {
+    flex: none; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text);
+  }
+  .credForm .row { justify-content: flex-end; }
   .empty { color: var(--muted); text-align: center; padding: 8px 0; }
   .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  #credProtect.good { color: #7bd88f; }
+  #credProtect.err { color: #ff7b7b; }
 </style>
 </head>
 <body>
@@ -86,6 +98,17 @@
       <input type="checkbox" id="roulette"> ルーレットも受け取る
     </label>
     <div class="hint">本日すでに受け取り済みのアカウント・項目はスキップします。</div>
+  </section>
+
+  <section>
+    <div class="row">
+      <label class="toggle grow">
+        <input type="checkbox" id="autoRefresh"> 期限が近づいたら自動で更新する
+      </label>
+      <button id="refreshNow">今すぐ更新</button>
+    </div>
+    <div class="hint">30分ごとに確認し、期限が残り6時間を切ったアカウントを更新します。再ログインには「ID/PW」で設定した ID とパスワードを使います。</div>
+    <div id="credProtect" class="hint"></div>
   </section>
 
   <section id="run">

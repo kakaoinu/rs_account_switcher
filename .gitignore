@@ -1,0 +1,4 @@
+# install.py が PC ごとに生成するファイル
+native_host/rs_dpapi_host.bat
+native_host/host_manifest.json
+__pycache__/
