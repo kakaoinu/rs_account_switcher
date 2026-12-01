@@ -570,10 +570,17 @@ function pageClickClose(timeout) {
   });
 }
 
-// ログイン画面の入力欄・ボタンを探し、画面上の中心座標を返す
+// ログイン画面の入力欄・ボタンを探して操作する
 // part: "id" | "password" | "button"
-// 戻り値: { x, y, enabled } または null
-function pageLoginTarget(part, timeout) {
+// action:
+//   "focus"  入力欄にフォーカスし、中身を空にする（自動入力の値も消す）→ true
+//   "length" 入力欄の文字数
+//   "set"    入力欄に arg を直接設定する（実際の入力が反映されなかったときの予備）→ 文字数
+//   "arm"    ボタンが実際に押されたかの記録を始める → { x, y, enabled }（画面上の中心座標）
+//   "hit"    "arm" 以降にボタンが実際の操作で押されたか → true / false
+//   "press"  ボタンにフォーカスする（キーボードで押すため）→ true
+// 要素が見つからなければ null
+function pageLogin(part, action, arg, timeout) {
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
@@ -605,27 +612,87 @@ function pageLoginTarget(part, timeout) {
     return null;
   };
 
+  const setValue = (el, v) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  const run = (el) => {
+    switch (action) {
+      case "focus":
+        el.scrollIntoView({ block: "center", inline: "center" });
+        el.focus();
+        if (el.select) el.select();
+        if (el.value) setValue(el, "");
+        return true;
+      case "length":
+        return (el.value || "").length;
+      case "set":
+        el.focus();
+        setValue(el, String(arg));
+        return el.value.length;
+      case "arm": {
+        window.__rsLoginHit = false;
+        if (!el.__rsLoginArmed) {
+          el.__rsLoginArmed = true;
+          for (const type of ["pointerdown", "mousedown", "click"]) {
+            el.addEventListener(type, (e) => { if (e.isTrusted) window.__rsLoginHit = true; }, true);
+          }
+        }
+        el.scrollIntoView({ block: "center", inline: "center" });
+        const r = el.getBoundingClientRect();
+        const enabled = !el.disabled && !el.classList.contains("v-btn--disabled");
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, enabled };
+      }
+      case "hit":
+        return !!window.__rsLoginHit;
+      case "press":
+        el.focus();
+        return document.activeElement === el;
+    }
+    return null;
+  };
+
   return new Promise((resolve) => {
     const start = Date.now();
     const tick = () => {
       const waitOverlay = Date.now() - start < timeout / 2 && overlayActive();
       const el = waitOverlay ? null : find();
-      if (el) {
-        el.scrollIntoView({ block: "center", inline: "center" });
-        // ブラウザの自動入力などで値が入っていたら消しておく
-        if (part !== "button" && el.value) {
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "");
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        const r = el.getBoundingClientRect();
-        const enabled = !el.disabled && !el.classList.contains("v-btn--disabled");
-        return resolve({ x: r.left + r.width / 2, y: r.top + r.height / 2, enabled });
-      }
+      if (el) return resolve(run(el));
       if (Date.now() - start > timeout) return resolve(null);
       setTimeout(tick, 250);
     };
     tick();
   });
+}
+
+// ログインに失敗したときの手がかりを集める（ID・パスワードの値そのものは含めない）
+function pageLoginDiagnose(idLen, pwLen) {
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+  };
+  const out = [];
+  const pw = [...document.querySelectorAll('input[type="password"]')].find(visible);
+  const texts = [...document.querySelectorAll("input")].filter(
+    (i) => visible(i) && ["", "text", "email", "tel"].includes((i.getAttribute("type") || "").toLowerCase())
+  );
+  out.push(`入力欄: テキスト${texts.length}個 / パスワード${pw ? "あり" : "なし"}`);
+  if (texts.length) out.push(`ID欄: ${texts.some((i) => i.value.length === idLen) ? "入力済み" : "未入力または不一致"}`);
+  if (pw) out.push(`パスワード欄: ${pw.value.length === pwLen ? "入力済み" : "未入力または不一致"}`);
+  const boxes = [...document.querySelectorAll('input[type="checkbox"]')].filter((c) => !c.checked);
+  if (boxes.length) out.push(`未チェックのチェックボックス${boxes.length}個`);
+  if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, [class*="captcha"]')) {
+    out.push("CAPTCHA あり");
+  }
+  const msgs = [...document.querySelectorAll(".v-messages__message, .error--text, .v-alert, [role=alert]")]
+    .filter(visible)
+    .map((e) => (e.textContent || "").trim())
+    .filter((t) => t && t.length < 80);
+  if (msgs.length) out.push(`画面のメッセージ: ${[...new Set(msgs)].slice(0, 3).join(" / ")}`);
+  out.push(`表示倍率: ${Math.round(window.devicePixelRatio * 100)}%`);
+  return out.join("、");
 }
 
 // ------------------------------------------------------------
@@ -689,6 +756,21 @@ async function cdpTab(tabId) {
   await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...key });
 }
 
+async function cdpEnter(tabId) {
+  const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+  await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", text: "\r", unmodifiedText: "\r", ...key });
+  await cdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
+async function loginDiagnose(tabId, cred) {
+  try {
+    const d = await exec(tabId, pageLoginDiagnose, [cred.id.length, cred.password.length]);
+    return d ? `（${d}）` : "";
+  } catch (e) {
+    return "";
+  }
+}
+
 // 1回分のログイン操作
 // 戻り値: { ok, session?, note?, fatal? }
 async function loginOnce(tabId, cred) {
@@ -702,32 +784,50 @@ async function loginOnce(tabId, cred) {
     return { ok: false, fatal: true, note: "入力の準備に失敗しました（このタブの開発者ツールを閉じてください）" };
   }
   try {
-    const idPos = await exec(tabId, pageLoginTarget, ["id", 15000]);
-    if (!idPos) return { ok: false, note: "ID入力欄が見つかりません" };
-    await cdpClick(tabId, idPos.x, idPos.y);
-    await sleep(300);
-    await cdp(tabId, "Input.insertText", { text: cred.id });
-    await sleep(500);
-
-    const pwPos = await exec(tabId, pageLoginTarget, ["password", 5000]);
-    if (!pwPos) return { ok: false, note: "パスワード入力欄が見つかりません" };
-    await cdpClick(tabId, pwPos.x, pwPos.y);
-    await sleep(300);
-    await cdp(tabId, "Input.insertText", { text: cred.password });
-    await sleep(500);
+    // 入力欄へは画面の座標をクリックせず、JS でフォーカスしてから実際の入力として送る。
+    // （ブラウザの拡大率が 100% 以外だと座標がずれ、入力欄に入らないことがあるため）
+    const fields = [
+      ["id", cred.id, "ID", 15000],
+      ["password", cred.password, "パスワード", 5000],
+    ];
+    for (const [part, text, name, timeout] of fields) {
+      const focused = await exec(tabId, pageLogin, [part, "focus", null, timeout]);
+      if (!focused) return { ok: false, note: `${name}入力欄が見つかりません${await loginDiagnose(tabId, cred)}` };
+      await sleep(200);
+      await cdp(tabId, "Input.insertText", { text });
+      await sleep(400);
+      // 入力が反映されなかった・ブラウザの自動入力と混ざった場合は、直接設定する
+      const len = await exec(tabId, pageLogin, [part, "length", null, 3000]);
+      if (len !== text.length) {
+        await log(`  ${name}の入力が反映されなかったため、直接設定します`);
+        await exec(tabId, pageLogin, [part, "set", text, 3000]);
+        await sleep(300);
+      }
+    }
     await cdpTab(tabId);
     await sleep(800);
 
     let btn = null;
     const end = Date.now() + 10000;
     while (Date.now() < end) {
-      btn = await exec(tabId, pageLoginTarget, ["button", 3000]);
+      btn = await exec(tabId, pageLogin, ["button", "arm", null, 3000]);
       if (btn && btn.enabled) break;
       await sleep(500);
     }
-    if (!btn) return { ok: false, note: "ログインボタンが見つかりません" };
-    if (!btn.enabled) return { ok: false, note: "ログインボタンが押せる状態になりません" };
+    if (!btn) return { ok: false, note: `ログインボタンが見つかりません${await loginDiagnose(tabId, cred)}` };
+    if (!btn.enabled) {
+      return { ok: false, note: `ログインボタンが押せる状態になりません${await loginDiagnose(tabId, cred)}` };
+    }
+
     await cdpClick(tabId, btn.x, btn.y);
+    await sleep(500);
+    // クリック位置がずれてボタンに当たらなかった場合は、キーボード（Enter）で押す
+    // （画面が切り替わった後は null が返るので、押せたものとして扱う）
+    const hit = await exec(tabId, pageLogin, ["button", "hit", null, 1000]).catch(() => null);
+    if (hit === false) {
+      await log("  クリック位置がずれたため、キーボードでログインボタンを押します");
+      if (await exec(tabId, pageLogin, ["button", "press", null, 2000])) await cdpEnter(tabId);
+    }
   } catch (e) {
     return { ok: false, note: String(e.message || e) };
   }
@@ -748,7 +848,10 @@ async function loginOnce(tabId, cred) {
       if (s && s.token && s.type) return { ok: true, session: s };
     }
   }
-  return { ok: false, note: "ログイン後の画面に移りませんでした（ID/パスワード違い、またはサーバー混雑）" };
+  return {
+    ok: false,
+    note: `ログイン後の画面に移りませんでした（ID/パスワード違い、またはサーバー混雑）${await loginDiagnose(tabId, cred)}`,
+  };
 }
 
 // 保存した ID / パスワードでログインし、トークンを保存し直す
