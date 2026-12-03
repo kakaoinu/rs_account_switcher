@@ -328,9 +328,39 @@ async function releaseAllTabs() {
   }
 }
 
+// ------------------------------------------------------------
+// メンテナンス
+// メンテナンス中は、どのページを開いても /workout に移動させられる。
+// 検知したら MaintenanceError を投げ、受け取り・期限の更新を中止する。
+// ------------------------------------------------------------
+
+const MAINTENANCE_PATH = "/workout";
+
+class MaintenanceError extends Error {
+  constructor() {
+    super("メンテナンス中です");
+    this.maintenance = true;
+  }
+}
+
+function isMaintenanceUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.origin === ORIGIN && u.pathname.startsWith(MAINTENANCE_PATH);
+  } catch (e) {
+    return false;
+  }
+}
+
+async function throwIfMaintenance(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (isMaintenanceUrl(tab.url) || isMaintenanceUrl(tab.pendingUrl)) throw new MaintenanceError();
+}
+
 async function navigate(tabId, url) {
   await chrome.tabs.update(tabId, { url });
   const tab = await waitTabComplete(tabId);
+  if (isMaintenanceUrl(tab.url)) throw new MaintenanceError();
   // ページが切り替わっても表示中の扱いが続くよう、かけ直す
   if (activeTabs.has(tabId)) await keepTabActive(tabId);
   return tab;
@@ -705,6 +735,7 @@ async function goToTop(tabId) {
     const tab = await navigate(tabId, TOP_URL);
     await sleep(1500);
     const url = (await chrome.tabs.get(tabId)).url || tab.url;
+    if (isMaintenanceUrl(url)) throw new MaintenanceError();
     if (url === TOP_URL) return tabId;
 
     if (url.startsWith(ORIGIN + "/event/")) {
@@ -778,6 +809,7 @@ async function loginOnce(tabId, cred) {
   await writeSession(tabId, null);
   await navigate(tabId, SIGNIN_URL);
   await sleep(LOGIN_PAGE_WAIT);
+  await throwIfMaintenance(tabId);
 
   // 入力の送信に chrome.debugger を使う（処理の最後に releaseAllTabs で切り離す）
   if (!(await keepTabActive(tabId))) {
@@ -829,6 +861,7 @@ async function loginOnce(tabId, cred) {
       if (await exec(tabId, pageLogin, ["button", "press", null, 2000])) await cdpEnter(tabId);
     }
   } catch (e) {
+    if (e.maintenance) throw e;
     return { ok: false, note: String(e.message || e) };
   }
 
@@ -842,6 +875,7 @@ async function loginOnce(tabId, cred) {
     } catch (e) {
       return { ok: false, fatal: true, note: "タブが閉じられました" };
     }
+    if (isMaintenanceUrl(tab.url)) throw new MaintenanceError();
     if (tab.url && !tab.url.includes("/signin")) {
       await waitTabComplete(tabId).catch(() => {});
       const s = await readSession(tabId).catch(() => null);
@@ -1074,6 +1108,10 @@ async function run(tabId, keys, { skipDone }) {
         tabId = r.tabId;
         result = r.result;
       } catch (e) {
+        if (e.maintenance) {
+          await log("メンテナンス中のため、受け取りを中止しました");
+          break;
+        }
         result = { login: false, daily: false, campaign: false, note: String(e.message || e) };
       }
       if (result.note) await log(`  ${result.note}`);
@@ -1134,16 +1172,37 @@ async function refreshTokens({ manual }) {
 
   busy = true;
   stopRequested = false;
-  await chrome.storage.local.set({
-    runState: { running: true, mode: "refresh", current: "", progress: "", logs: [], startedAt: Date.now() },
-  });
 
+  // 作業用のタブで公式TOPを開き、メンテナンス中なら何もせずに終わる
   let tabId = null;
-  let original = null;
   try {
     const tab = await chrome.tabs.create({ url: TOP_URL, active: false });
     tabId = tab.id;
     await waitTabComplete(tabId);
+    await sleep(1500);
+    await throwIfMaintenance(tabId);
+  } catch (e) {
+    if (tabId !== null) {
+      try { await chrome.tabs.remove(tabId); } catch (e2) {}
+    }
+    busy = false;
+    if (!e.maintenance) throw e;
+    console.log("[RS] メンテナンス中のため、期限の更新を見送りました");
+    if (manual) {
+      await chrome.storage.local.set({
+        runState: { running: false, mode: "refresh", logs: ["メンテナンス中のため、期限の更新は行いませんでした"] },
+      });
+    }
+    return { ok: true, maintenance: true };
+  }
+
+  await chrome.storage.local.set({
+    runState: { running: true, mode: "refresh", current: "", progress: "", logs: [], startedAt: Date.now() },
+  });
+
+  let original = null;
+  let maintenance = false;
+  try {
     if (!(await keepTabActive(tabId))) {
       await log("注意: 裏で処理するための準備に失敗しました");
     }
@@ -1191,6 +1250,12 @@ async function refreshTokens({ manual }) {
           await log("  ID/パスワードが未設定のため、再ログインできません");
         }
       } catch (e) {
+        // メンテナンスは失敗として記録しない（次回の自動ログインを遅らせないため）
+        if (e.maintenance) {
+          maintenance = true;
+          await log("  メンテナンスが始まったため、期限の更新を中止します");
+          break;
+        }
         await log("  エラー: " + (e.message || e));
       }
       if (i < plan.length - 1 && !stopRequested) await sleep(ACCOUNT_CHANGE_WAIT);
@@ -1199,6 +1264,7 @@ async function refreshTokens({ manual }) {
     await log("エラー: " + (e.message || e));
   } finally {
     // 開始前のログイン状態に戻して、作業用のタブを閉じる
+    // （メンテナンス画面でも同じサイトの localStorage なので書き戻せる）
     if (tabId !== null) {
       try { await writeSession(tabId, original && original.token ? original : null); } catch (e) {}
       try { await chrome.tabs.remove(tabId); } catch (e) {}
@@ -1208,7 +1274,7 @@ async function refreshTokens({ manual }) {
     await setRunState({ running: false, current: "", progress: "", finishedAt: Date.now() });
     await log("完了しました");
   }
-  return { ok: true };
+  return { ok: true, maintenance };
 }
 
 async function ensureAlarm() {

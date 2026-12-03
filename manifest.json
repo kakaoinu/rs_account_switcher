@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RED STONE アカウント切替",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "RED STONE公式サイトのログイン状態をアカウントごとに保存し、切り替えます。",
   "permissions": ["storage", "scripting", "tabs", "alarms", "debugger", "nativeMessaging"],
   "host_permissions": ["https://www.redstoneonline.jp/*"],
