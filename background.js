@@ -805,6 +805,11 @@ async function loginDiagnose(tabId, cred) {
 // 1回分のログイン操作
 // 戻り値: { ok, session?, note?, fatal? }
 async function loginOnce(tabId, cred) {
+  // ログインで発行されたトークンかどうかを、発行時刻（iat）で見分けるための基準
+  // （PC の時計のずれを見込んで5分の余裕をとる）
+  const freshAfter = Math.floor(Date.now() / 1000) - 300;
+  let staleSeen = false;
+
   // ログイン中だとログイン画面が開けないため、先にログアウト状態にする
   await writeSession(tabId, null);
   await navigate(tabId, SIGNIN_URL);
@@ -879,13 +884,37 @@ async function loginOnce(tabId, cred) {
     if (tab.url && !tab.url.includes("/signin")) {
       await waitTabComplete(tabId).catch(() => {});
       const s = await readSession(tabId).catch(() => null);
-      if (s && s.token && s.type) return { ok: true, session: s };
+      if (s && s.token && s.type) {
+        // ログイン状態は同じサイトのタブ同士で共有されるため、
+        // 別のタブ（別アカウントでログイン中の公式サイト）が書き戻したトークンを読むことがある。
+        // 今回のログインより前に発行されたトークンは、それとみなして読み飛ばす。
+        const payload = decodeJwt(s.token);
+        if (payload && payload.iat && payload.iat < freshAfter) {
+          staleSeen = true;
+          continue;
+        }
+        return { ok: true, session: s };
+      }
     }
+  }
+  if (staleSeen) {
+    return {
+      ok: false,
+      fatal: true,
+      note: "公式サイトを開いている別のタブが、ログイン状態を書き戻しています。公式サイトの他のタブを閉じてから試してください",
+    };
   }
   return {
     ok: false,
     note: `ログイン後の画面に移りませんでした（ID/パスワード違い、またはサーバー混雑）${await loginDiagnose(tabId, cred)}`,
   };
+}
+
+// 表示名の初期値（popup.js と同じ）
+function defaultLabel(payload) {
+  if (!payload) return "";
+  const u = payload.user || {};
+  return String(u.id ?? u.uid ?? u.nick ?? u.name ?? u.usn ?? payload.sub ?? "");
 }
 
 // 保存した ID / パスワードでログインし、トークンを保存し直す
@@ -897,6 +926,12 @@ async function loginWithCredentials(tabId, acc, saved) {
   } catch (e) {
     return { ok: false, note: String(e.message || e) };
   }
+  // 公式サイトを開いている別のタブがあると、ログイン状態を書き戻されることがある
+  const others = (await chrome.tabs.query({ url: `${ORIGIN}/*` })).filter((t) => t.id !== tabId);
+  if (others.length) {
+    await log(`  注意: 公式サイトを開いている別のタブが${others.length}個あります。うまくいかない場合は閉じてから試してください`);
+  }
+
   let last = "";
   for (let attempt = 0; attempt <= LOGIN_RETRY_WAITS.length; attempt++) {
     if (stopRequested) return { ok: false, note: "中止しました" };
@@ -907,9 +942,19 @@ async function loginWithCredentials(tabId, acc, saved) {
     }
     const r = await loginOnce(tabId, cred);
     if (r.ok) {
-      const id = identityOf(decodeJwt(r.session.token));
+      const payload = decodeJwt(r.session.token);
+      const id = identityOf(payload);
       if (id && id !== acc.key) {
-        return { ok: false, note: "別のアカウントでログインされました（ID/パスワードの設定を確認してください）" };
+        // どのアカウントになったかを示す。保存済みのアカウントなら、そのトークンは有効なので保存しておく
+        const other = (await loadAccounts()).find((a) => a.key === id);
+        if (other) await storeToken(other.key, r.session);
+        const who = other ? `保存済みの「${other.label}」` : `保存していないアカウント（${defaultLabel(payload) || id}）`;
+        return {
+          ok: false,
+          note:
+            `「${acc.label}」に設定した ID/パスワードでログインしたところ、${who}になりました。` +
+            `「${acc.label}」の ID/PW の設定が、そのアカウントのものになっていないか確認してください`,
+        };
       }
       const entry = await storeToken(acc.key, r.session);
       return { ok: true, exp: entry && entry.exp };
