@@ -17,8 +17,10 @@ const $ = (s) => document.querySelector(s);
 // editingKey: ID/PW の入力欄を開いているアカウント
 const view = {
   currentKey: null, onSite: false, running: false, editingKey: null, hostReady: false,
-  settings: { rouletteEnabled: false, autoRefresh: true },
+  settings: { rouletteEnabled: false, autoRefresh: true, autoUpdate: false },
 };
+
+const REPO_URL = "https://github.com/kakaoinu/rs_account_switcher";
 
 // ------------------------------------------------------------
 // JWT
@@ -197,9 +199,10 @@ function todayLine(result) {
 
 async function loadSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  view.settings = { rouletteEnabled: false, autoRefresh: true, ...(settings || {}) };
+  view.settings = { rouletteEnabled: false, autoRefresh: true, autoUpdate: false, ...(settings || {}) };
   $("#roulette").checked = view.settings.rouletteEnabled;
   $("#autoRefresh").checked = view.settings.autoRefresh;
+  $("#autoUpdate").checked = view.settings.autoUpdate;
   return view.settings;
 }
 
@@ -238,6 +241,49 @@ async function renderCredProtect() {
     el.textContent = (res && res.error) || "";
     el.className = "hint err";
   }
+}
+
+// 現在のバージョンと、GitHub の最新版の情報
+function renderVersion(info) {
+  const el = $("#versionInfo");
+  const current = chrome.runtime.getManifest().version;
+  el.textContent = `現在: v${current}`;
+  el.className = "hint";
+  if (!info) return;
+  if (info.latest) el.append(` / 最新: v${info.latest}`);
+  if (info.latest && info.available && info.current === current) {
+    el.append(" — 新しいバージョンがあります（");
+    const a = document.createElement("a");
+    a.href = REPO_URL;
+    a.target = "_blank";
+    a.textContent = "GitHub";
+    el.append(a, "）");
+    el.className = "hint new";
+  }
+  if (info.error) {
+    el.append(` — ${info.error}`);
+    el.className = "hint err";
+  }
+}
+
+async function loadVersion() {
+  const { updateInfo } = await chrome.storage.local.get("updateInfo");
+  renderVersion(updateInfo);
+  // ポップアップを開くたびに最新版を確認する（失敗しても表示は前回のまま）
+  const res = await sendCmd({ cmd: "checkUpdate" });
+  if (res && res.ok) renderVersion(res.info);
+}
+
+async function updateNow() {
+  $("#updateNow").disabled = true;
+  setStatus("最新版を確認しています...");
+  const res = await sendCmd({ cmd: "update" });
+  $("#updateNow").disabled = view.running;
+  if (!res || !res.ok) {
+    setStatus((res && res.error) || "更新できませんでした", "err");
+    return;
+  }
+  setStatus(res.message, "good");
 }
 
 async function renderList() {
@@ -336,6 +382,7 @@ function renderRun(runState) {
   $("#save").disabled = view.running || !view.onSite;
   $("#logout").disabled = view.running || !view.onSite;
   $("#refreshNow").disabled = view.running;
+  $("#updateNow").disabled = view.running;
 }
 
 function render(accounts, currentKey, onSite, rewardLog = { results: {} }, running = false, credentials = {}) {
@@ -595,6 +642,10 @@ $("#roulette").addEventListener("change", (e) =>
 $("#autoRefresh").addEventListener("change", (e) =>
   setSetting("autoRefresh", e.target.checked).catch((err) => setStatus(String(err), "err"))
 );
+$("#autoUpdate").addEventListener("change", (e) =>
+  setSetting("autoUpdate", e.target.checked).catch((err) => setStatus(String(err), "err"))
+);
+$("#updateNow").addEventListener("click", () => updateNow().catch((e) => setStatus(String(e), "err")));
 $("#refreshNow").addEventListener("click", async () => {
   const res = await sendCmd({ cmd: "refresh" });
   if (!res || !res.ok) setStatus((res && res.error) || "開始できませんでした", "err");
@@ -603,3 +654,4 @@ $("#refreshNow").addEventListener("click", async () => {
 
 refresh().catch((e) => setStatus(String(e), "err"));
 renderCredProtect().catch(() => {});
+loadVersion().catch(() => {});

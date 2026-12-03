@@ -231,7 +231,7 @@ async function saveResult(key, result) {
 
 async function loadSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { rouletteEnabled: false, autoRefresh: true, ...(settings || {}) };
+  return { rouletteEnabled: false, autoRefresh: true, autoUpdate: false, ...(settings || {}) };
 }
 
 function isDoneToday(log, key, settings) {
@@ -1277,13 +1277,94 @@ async function refreshTokens({ manual }) {
   return { ok: true, maintenance };
 }
 
+// ------------------------------------------------------------
+// 拡張機能の更新（GitHub の最新版を取り込む）
+//
+// 新しいバージョンがあるかは GitHub の manifest.json の version で判断する。
+// 拡張機能は自分のフォルダを書き換えられないため、ダウンロードと上書きは
+// 補助プログラム（native_host/rs_dpapi_host.py）が行い、その後 chrome.runtime.reload() で読み込み直す。
+// ------------------------------------------------------------
+
+const REPO = "kakaoinu/rs_account_switcher";
+const REPO_BRANCH = "main";
+const REPO_URL = `https://github.com/${REPO}`;
+const UPDATE_ALARM = "checkUpdate";
+const UPDATE_PERIOD_MIN = 6 * 60;
+
+function compareVersion(a, b) {
+  const pa = String(a).split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+async function checkForUpdate() {
+  const current = chrome.runtime.getManifest().version;
+  const url = `https://raw.githubusercontent.com/${REPO}/${REPO_BRANCH}/manifest.json?t=${Date.now()}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`GitHub から最新版の情報を取得できませんでした（${res.status}）`);
+  const latest = (await res.json()).version;
+  if (!latest) throw new Error("GitHub の manifest.json にバージョンがありません");
+  const info = { current, latest, available: compareVersion(latest, current) > 0, checkedAt: Date.now(), error: "" };
+  await chrome.storage.local.set({ updateInfo: info });
+  return info;
+}
+
+// 新しいバージョンがあれば取り込み、拡張機能を読み込み直す
+async function applyUpdate() {
+  if (busy) {
+    return { ok: false, error: "受け取り・期限の更新の実行中は更新できません。終わってからもう一度試してください" };
+  }
+  const info = await checkForUpdate();
+  if (!info.available) return { ok: true, updated: false, message: `最新版です（v${info.current}）` };
+
+  busy = true;
+  try {
+    const res = await nativeCall({ cmd: "update", repo: REPO, branch: REPO_BRANCH });
+    if (!res.ok) {
+      let error = res.error || "更新に失敗しました";
+      if (res.unavailable) error = "補助プログラムが登録されていないため、自動では更新できません";
+      else if (error === "unknown command") error = "補助プログラムが古いため、自動では更新できません";
+      await chrome.storage.local.set({ updateInfo: { ...info, error } });
+      return { ok: false, error: `${error}。GitHub から最新版を取得してください（${REPO_URL}）` };
+    }
+    console.log("[RS] 更新しました", info.current, "->", res.version);
+    // 応答を返してから読み込み直す
+    setTimeout(() => chrome.runtime.reload(), 800);
+    return { ok: true, updated: true, message: `v${res.version} に更新しました。拡張機能を読み込み直します` };
+  } finally {
+    busy = false;
+  }
+}
+
+// 定期確認。自動更新がオンなら取り込む（受け取りなどの実行中は次回に回す）
+async function autoUpdate() {
+  let info;
+  try {
+    info = await checkForUpdate();
+  } catch (e) {
+    console.log("[RS] 更新の確認に失敗しました", e);
+    return;
+  }
+  const settings = await loadSettings();
+  if (!settings.autoUpdate || !info.available || busy) return;
+  const r = await applyUpdate().catch((e) => ({ ok: false, error: String(e.message || e) }));
+  if (!r.ok) console.log("[RS] 自動更新に失敗しました", r.error);
+}
+
 async function ensureAlarm() {
   const alarm = await chrome.alarms.get(REFRESH_ALARM);
   if (!alarm) chrome.alarms.create(REFRESH_ALARM, { delayInMinutes: 1, periodInMinutes: REFRESH_PERIOD_MIN });
+  const updateAlarm = await chrome.alarms.get(UPDATE_ALARM);
+  if (!updateAlarm) chrome.alarms.create(UPDATE_ALARM, { delayInMinutes: 2, periodInMinutes: UPDATE_PERIOD_MIN });
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === REFRESH_ALARM) refreshTokens({ manual: false }).catch((e) => console.error("[RS]", e));
+  if (alarm.name === UPDATE_ALARM) autoUpdate().catch((e) => console.error("[RS]", e));
 });
 
 // ------------------------------------------------------------
@@ -1315,6 +1396,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
     return true;
   }
+  if (msg && msg.cmd === "update") {
+    applyUpdate()
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+    return true;
+  }
+  if (msg && msg.cmd === "checkUpdate") {
+    checkForUpdate()
+      .then((info) => sendResponse({ ok: true, info }))
+      .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+    return true;
+  }
   if (msg && msg.cmd === "credStatus") {
     credentialStatus()
       .then(sendResponse)
@@ -1333,7 +1426,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // 拡張機能の再起動などで running が残った場合に解除
-chrome.runtime.onStartup.addListener(() => setRunState({ running: false }));
+chrome.runtime.onStartup.addListener(() => {
+  setRunState({ running: false });
+  autoUpdate().catch(() => {});
+});
 chrome.runtime.onInstalled.addListener(() => setRunState({ running: false }));
 ensureAlarm();
 migrateCredentials().catch(() => {});

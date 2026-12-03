@@ -72,6 +72,9 @@
   .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
   #credProtect.good { color: #7bd88f; }
   #credProtect.err { color: #ff7b7b; }
+  #versionInfo.new { color: var(--warn); }
+  #versionInfo.err { color: #ff7b7b; }
+  #versionInfo a { color: inherit; }
 </style>
 </head>
 <body>
@@ -118,6 +121,16 @@
 
   <section>
     <ul id="list"></ul>
+  </section>
+
+  <section>
+    <div class="row">
+      <label class="toggle grow">
+        <input type="checkbox" id="autoUpdate"> 拡張機能を自動で最新版にする
+      </label>
+      <button id="updateNow">最新版に更新</button>
+    </div>
+    <div id="versionInfo" class="hint"></div>
   </section>
 
   <section class="row">
